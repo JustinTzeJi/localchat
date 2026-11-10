@@ -32,7 +32,7 @@ let maxBytes = 25 << 20;
 try { nameEl.value = localStorage.lcName || ''; } catch {}
 nameEl.oninput = () => { try { localStorage.lcName = nameEl.value; } catch {} };
 const me = () => nameEl.value.trim() || 'anon';
-fetch('/api/config').then(r => r.json()).then(c => maxBytes = c.maxBytes).catch(() => {});
+fetch('/c').then(r => r.json()).then(c => maxBytes = c.maxBytes).catch(() => {});
 
 const size = n => n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 const h = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -42,7 +42,7 @@ function render(m) {
   const meta = h('small', { textContent: `${m.name} · ${new Date(m.ts).toLocaleString()} ` });
   const row = h('div', {}, meta);
   if (m.file) {
-    row.append(h('div', {}, h('a', { href: '/files/' + m.file.id, download: m.file.filename, textContent: m.file.filename }), ` (${size(m.file.size)})`));
+    row.append(h('div', {}, h('a', { href: '/f/' + m.file.id, download: m.file.filename, textContent: m.file.filename }), ` (${size(m.file.size)})`));
   } else {
     const b = h('button', { textContent: 'copy', onclick: () => copy(m.text, b) });
     meta.append(b);
@@ -58,7 +58,7 @@ function copy(t, b) {
   b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1000);
 }
 
-const es = new EventSource('/api/events');
+const es = new EventSource('/s');
 es.onopen = () => status.textContent = 'connected';
 es.onerror = () => status.textContent = 'reconnecting…';
 es.addEventListener('history', e => { log.replaceChildren(); JSON.parse(e.data).forEach(render); log.scrollTop = log.scrollHeight; });
@@ -69,7 +69,7 @@ async function send() {
   const t = text.value;
   if (!t.trim()) return;
   text.value = '';
-  const r = await fetch('/api/message', { method: 'POST', body: JSON.stringify({ name: me(), text: t }) }).catch(() => null);
+  const r = await fetch('/p', { method: 'POST', body: JSON.stringify({ name: me(), text: t }) }).catch(() => null);
   if (!r?.ok) { text.value = t; alert('Send failed'); }
 }
 
@@ -78,7 +78,7 @@ async function upload(files) {
     if (f.size > maxBytes) { alert(`${f.name}: over ${size(maxBytes)} limit`); continue; }
     await new Promise(done => {
       const x = new XMLHttpRequest();
-      x.open('POST', '/api/upload');
+      x.open('POST', '/u');
       x.setRequestHeader('X-Filename', encodeURIComponent(f.name || 'pasted'));
       x.setRequestHeader('X-Name', encodeURIComponent(me()));
       x.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
@@ -93,7 +93,7 @@ text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) 
 $('form').onsubmit = e => { e.preventDefault(); send(); };
 $('attach').onclick = () => $('file').click();
 $('file').onchange = e => { upload([...e.target.files]); e.target.value = ''; };
-$('clear').onclick = () => confirm('Delete everything for everyone?') && fetch('/api/clear', { method: 'POST' });
+$('clear').onclick = () => confirm('Delete everything for everyone?') && fetch('/x', { method: 'POST' });
 onpaste = e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); upload(f); } };
 ondragover = e => e.preventDefault();
 ondrop = e => { e.preventDefault(); upload([...e.dataTransfer.files]); };

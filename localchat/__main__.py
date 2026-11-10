@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote, urlparse
 MAX_TEXT = 100_000
 MAX_HISTORY = 500
 INDEX = (Path(__file__).parent / "index.html").read_bytes()
-FILE_URL = re.compile(r"^/files/([0-9a-f-]{36})$")
+FILE_URL = re.compile(r"^/f/([0-9a-f-]{36})$")
 
 
 def clean(s, n):
@@ -103,9 +103,9 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if p in ("/", "/index.html"):
             return self.send(200, INDEX, "text/html; charset=utf-8")
-        if p == "/api/config":
+        if p == "/c":
             return self.json(200, {"maxBytes": self.board.max_bytes})
-        if p == "/api/events":
+        if p == "/s":
             return self.events()
         m = FILE_URL.match(p)
         if m:
@@ -151,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urlparse(self.path).path
         n = self.length()
-        if p == "/api/message":
+        if p == "/p":
             if n is None or n > MAX_TEXT * 4:
                 return self.json(413, {"error": "Too large"})
             try:
@@ -166,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             self.board.add({"id": str(uuid.uuid4()), "name": clean(body.get("name"), 40) or "anon",
                             "text": text, "ts": int(time.time() * 1000)})
             return self.json(200, {"ok": True})
-        if p == "/api/upload":
+        if p == "/u":
             if n is None:
                 return self.json(411, {"error": "Length required"})
             if n > self.board.max_bytes:
@@ -189,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             self.board.add({"id": str(uuid.uuid4()), "name": name, "ts": int(time.time() * 1000),
                             "file": {"id": fid, "filename": filename, "size": n}})
             return self.json(200, {"ok": True})
-        if p == "/api/clear":
+        if p == "/x":
             self.board.clear()
             return self.json(200, {"ok": True})
         self.send(404, b"Not found")
