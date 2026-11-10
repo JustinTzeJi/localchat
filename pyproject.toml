@@ -1,0 +1,17 @@
+[project]
+name = "localchat"
+version = "1.0.0"
+description = "Zero-dependency LAN text and small-file board"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+localchat = "localchat.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
