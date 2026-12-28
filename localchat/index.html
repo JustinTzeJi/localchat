@@ -1,100 +1,247 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LocalChat</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%231d5fa8' d='M1 2h14v9H7l-4 3v-3H1z'/></svg>">
 <style>
   :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+  [hidden] { display: none !important; }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
-  header, form { display: flex; gap: 6px; padding: 6px; }
-  #log { flex: 1; overflow-y: auto; padding: 0 6px; }
-  #log > div { border-top: 1px solid #8884; padding: 4px 0; }
-  small { opacity: .6; }
-  pre { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; }
-  textarea { flex: 1; }
+  header, #form, #upload { display: flex; gap: 6px; padding: 6px; align-items: center; }
+  #form { align-items: stretch; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  small, #empty { opacity: .6; }
+  #status, #upload span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #upload { padding-bottom: 0; }
+  main { flex: 1; min-height: 0; position: relative; }
+  #log { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 0 6px; }
+  #log > div { border-top: 1px solid #8884; padding: 4px 0 6px; }
+  #log button { font-size: 12px; }
+  .meta { display: flex; gap: 6px; align-items: center; }
+  .meta small { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 6px; margin-top: 4px; }
+  .danger { color: light-dark(#b00, #f88); }
+  pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre.short { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
+  .file { overflow-wrap: anywhere; }
+  img { display: block; height: 160px; max-width: 100%; object-fit: contain; object-position: left; margin-top: 4px; cursor: zoom-in; }
+  textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; min-height: 2lh; max-height: 40dvh; }
+  #empty { position: absolute; top: 0; left: 6px; margin: 0; }
+  #latest { position: absolute; bottom: 6px; right: 24px; }
+  #toast { position: fixed; top: 40px; left: 6px; right: 6px; width: fit-content; margin: auto; padding: 6px 10px; background: CanvasText; color: Canvas; overflow-wrap: anywhere; }
+  body.drop { outline: 3px dashed #48f; outline-offset: -3px; }
+  @media (pointer: coarse) {
+    input, textarea { font-size: 16px; } /* smaller makes iOS zoom in */
+    button, #log button { min-height: 32px; }
+  }
 </style>
 <header>
-  <input id="name" placeholder="name" size="10">
-  <small id="status">offline</small>
-  <span style="flex:1"></span>
+  <input id="name" size="10" maxlength="40" autocomplete="off" aria-label="Your name">
+  <small id="status" role="status">connecting…</small>
   <button id="clear">Clear all</button>
 </header>
-<div id="log"></div>
+<main>
+  <div id="log" role="log" aria-label="Messages" tabindex="0"></div>
+  <p id="empty" hidden>Nothing here yet</p>
+  <button id="latest" hidden></button>
+</main>
+<div id="upload" hidden><span></span><progress max="1" aria-label="Upload progress"></progress><button>Cancel</button></div>
 <form id="form">
   <input type="file" id="file" multiple hidden>
   <button type="button" id="attach">File</button>
-  <textarea id="text" rows="2" placeholder="Enter to send, Shift+Enter newline. Drop/paste files."></textarea>
+  <textarea id="text" rows="2" aria-label="Message" placeholder="Type, or drop/paste files"></textarea>
   <button>Send</button>
 </form>
+<div id="toast" role="alert" hidden></div>
 <script>
 const $ = id => document.getElementById(id);
-const log = $('log'), text = $('text'), nameEl = $('name'), status = $('status');
-let maxBytes = 25 << 20;
+const log = $('log'), text = $('text'), nameEl = $('name');
+let maxBytes = 25 << 20, maxText = 1e5;
+
+// Until someone types a name, the kind of device says more than "anon".
+nameEl.placeholder = ['iPhone', 'iPad', 'Android', 'Windows', 'Mac', 'Linux'].find(d => navigator.userAgent.includes(d)) || 'anon';
 try { nameEl.value = localStorage.lcName || ''; } catch {}
 nameEl.oninput = () => { try { localStorage.lcName = nameEl.value; } catch {} };
-const me = () => nameEl.value.trim() || 'anon';
-fetch('/c').then(r => r.json()).then(c => maxBytes = c.maxBytes).catch(() => {});
+const me = () => nameEl.value.trim() || nameEl.placeholder;
+// Phones have no Shift+Enter, so there Enter is a newline and the button sends.
+const touch = matchMedia('(hover: none) and (pointer: coarse)');
+if (!touch.matches) text.focus();
 
 const size = n => n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 const h = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const button = (textContent, onclick) => h('button', { type: 'button', textContent, onclick });
+fetch('/c').then(r => r.json()).then(c => ({ maxBytes, maxText } = c)).catch(() => {});
+const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) })
+  .then(async r => r.ok ? '' : (await r.json()).error).catch(() => 'server unreachable');
+const act = async (url, body) => { const err = await post(url, body); if (err) toast('Failed: ' + err); };
 
-function render(m) {
-  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  const meta = h('small', { textContent: `${m.name} · ${new Date(m.ts).toLocaleString()} ` });
-  const row = h('div', {}, meta);
-  if (m.file) {
-    row.append(h('div', {}, h('a', { href: '/f/' + m.file.id, download: m.file.filename, textContent: m.file.filename }), ` (${size(m.file.size)})`));
-  } else {
-    const b = h('button', { textContent: 'copy', onclick: () => copy(m.text, b) });
-    meta.append(b);
-    row.append(h('pre', { textContent: m.text }));
-  }
-  log.append(row);
-  if (stick || m.name === me()) log.scrollTop = log.scrollHeight;
+let toastTimer;
+function toast(s) {
+  $('toast').textContent = s; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 5000);
+}
+function flash(b, s, ms = 1500) { // show s on the button for a moment
+  b.label ??= b.textContent; b.textContent = s;
+  clearTimeout(b.timer); b.timer = setTimeout(() => { b.textContent = b.label; b.classList.remove('danger'); }, ms);
 }
 
-function copy(t, b) {
-  if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(t);
-  else { const ta = h('textarea', { value: t }); document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
-  b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1000);
+// Messages
+let stuck = true, missed = 0, unread = 0, height = 0; // stuck: the reader is at the newest message
+const showLatest = () => { $('latest').hidden = stuck; $('latest').textContent = missed ? `${missed} new ↓` : 'Latest ↓'; };
+const toEnd = () => { log.scrollTop = log.scrollHeight; stuck = true; missed = 0; showLatest(); };
+log.onscroll = () => {
+  if (log.clientHeight !== height) return; // mid-resize, not the reader scrolling
+  stuck = log.scrollHeight - log.scrollTop - log.clientHeight < 60; if (stuck) missed = 0;
+  showLatest();
+};
+$('latest').onclick = toEnd;
+new ResizeObserver(() => { height = log.clientHeight; if (stuck) toEnd(); }).observe(log); // the composer grew, or a keyboard opened
+const showEmpty = () => $('empty').hidden = !!log.firstChild;
+const showUnread = n => { unread = n; document.title = (n ? `(${n}) ` : '') + 'LocalChat'; };
+document.onvisibilitychange = () => document.hidden || showUnread(0);
+
+function when(ts) {
+  const d = new Date(ts), now = new Date(), min = Math.floor((now - d) / 6e4);
+  if (min < 1) return 'just now';
+  if (min < 60) return min + ' min ago';
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + time;
+}
+setInterval(() => log.querySelectorAll('time').forEach(t => t.textContent = when(t.ts)), 3e4);
+
+// The capture group makes split() put URLs at odd indexes.
+const linkify = t => t.split(/(https?:\/\/[^\s<>"]*[^\s<>"'.,;:!?)\]}])/).map((s, i) =>
+  i % 2 ? h('a', { href: s, textContent: s, target: '_blank', rel: 'noreferrer' }) : s);
+
+function row(m) {
+  const d = new Date(m.ts), del = button('Delete', () => {
+    if (del.classList.contains('danger')) return act('/d', { id: m.id });
+    del.classList.add('danger'); flash(del, 'Delete for everyone?', 3000);
+  });
+  const meta = h('div', { className: 'meta' }, h('small', {}, m.name + ' · ',
+    h('time', { ts: m.ts, textContent: when(m.ts), title: d.toLocaleString(), dateTime: d.toISOString() })));
+  meta.append(del);
+  const el = h('div', { id: 'm' + m.id }, meta);
+  const actions = h('div', { className: 'actions' }); // below, so a long message ends at its Copy button
+  if (m.file) {
+    const { id, filename, size: n } = m.file, href = '/f/' + id;
+    el.append(h('div', { className: 'file' }, h('a', { href, download: filename, textContent: filename }), ` (${size(n)})`));
+    if (/\.(png|jpe?g|gif|webp)$/i.test(filename)) {
+      // Not wrapped in a link, so the browser's own menu offers "Copy image" first.
+      const img = h('img', { loading: 'lazy', src: href, alt: filename, title: 'Open full size',
+        onclick: () => open(href, '_blank', 'noopener'), onerror: () => { img.remove(); actions.remove(); } });
+      const b = button('Copy', () => copyImage(img, b));
+      actions.append(b);
+      el.append(img, actions);
+    }
+  } else {
+    const b = button('Copy', () => copy(m.text, b)), pre = h('pre', {}, ...linkify(m.text));
+    actions.append(b);
+    el.append(pre, actions);
+    const lines = m.text.split('\n').length;
+    if (lines > 20 || m.text.length > 2500) {
+      const label = lines > 20 ? `Show all ${lines} lines` : 'Show all';
+      const more = button(label, () => more.textContent = pre.classList.toggle('short') ? label : 'Show less');
+      pre.classList.add('short');
+      actions.append(more);
+    }
+  }
+  return el;
+}
+
+function copyImage(img, b) {
+  // Browsers let scripts copy images only on https or localhost; their own menu always can.
+  if (!navigator.clipboard?.write)
+    return flash(b, touch.matches ? 'Hold image to copy' : 'Right-click image to copy', 3000);
+  const png = img.decode().then(() => new Promise((done, fail) => { // clipboards take only PNG
+    const c = h('canvas', { width: img.naturalWidth, height: img.naturalHeight });
+    c.getContext('2d').drawImage(img, 0, 0);
+    c.toBlob(blob => blob ? done(blob) : fail(Error('too large')));
+  }));
+  navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(() => flash(b, 'Copied'), () => flash(b, 'Copy failed'));
+}
+
+async function copy(t, b) {
+  let ok = true;
+  if (navigator.clipboard) await navigator.clipboard.writeText(t).catch(() => ok = false);
+  else { // plain http on a LAN address has no clipboard API
+    const ta = h('textarea', { value: t, style: 'position:fixed;opacity:0' });
+    document.body.append(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); b.focus();
+  }
+  flash(b, ok ? 'Copied' : 'Copy failed');
 }
 
 const es = new EventSource('/s');
-es.onopen = () => status.textContent = 'connected';
-es.onerror = () => status.textContent = 'reconnecting…';
-es.addEventListener('history', e => { log.replaceChildren(); JSON.parse(e.data).forEach(render); log.scrollTop = log.scrollHeight; });
-es.addEventListener('message', e => render(JSON.parse(e.data)));
-es.addEventListener('clear', () => log.replaceChildren());
+const showStatus = s => $('status').textContent = s;
+es.onopen = () => showStatus('connected');
+es.onerror = () => showStatus('reconnecting…');
+es.addEventListener('history', e => {
+  const top = log.scrollTop, end = stuck;
+  log.replaceChildren(...JSON.parse(e.data).map(row));
+  if (end) toEnd(); else log.scrollTop = top;
+  showEmpty();
+});
+es.addEventListener('message', e => {
+  log.append(row(JSON.parse(e.data)));
+  if (stuck) toEnd(); else { missed++; showLatest(); }
+  showEmpty();
+  if (document.hidden) showUnread(unread + 1);
+});
+es.addEventListener('delete', e => { $('m' + JSON.parse(e.data))?.remove(); showEmpty(); });
 
+// Sending
 async function send() {
   const t = text.value;
+  text.focus(); // keeps a phone's keyboard open
   if (!t.trim()) return;
+  if (t.length > maxText) return toast(`That is over ${maxText.toLocaleString()} characters. Send it as a file instead.`);
   text.value = '';
-  const r = await fetch('/p', { method: 'POST', body: JSON.stringify({ name: me(), text: t }) }).catch(() => null);
-  if (!r?.ok) { text.value = t; alert('Send failed'); }
+  toEnd();
+  const err = await post('/p', { name: me(), text: t });
+  if (err) { text.value = t + (text.value && '\n' + text.value); toast('Not sent: ' + err); }
 }
 
-async function upload(files) {
+let waiting = [], xhr = null;
+function upload(files) {
   for (const f of files) {
-    if (f.size > maxBytes) { alert(`${f.name}: over ${size(maxBytes)} limit`); continue; }
-    await new Promise(done => {
-      const x = new XMLHttpRequest();
-      x.open('POST', '/u');
-      x.setRequestHeader('X-Filename', encodeURIComponent(f.name || 'pasted'));
-      x.setRequestHeader('X-Name', encodeURIComponent(me()));
-      x.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
-      x.upload.onprogress = e => status.textContent = `uploading ${Math.round(e.loaded / e.total * 100)}%`;
-      x.onloadend = () => { status.textContent = x.status === 200 ? 'connected' : 'upload failed'; done(); };
-      x.send(f);
-    });
+    if (f.size > maxBytes) toast(`${f.name} is over the ${size(maxBytes)} limit`);
+    else waiting.push(f);
   }
+  if (!xhr) nextUpload();
 }
+function nextUpload() {
+  const f = waiting.shift(), [label, bar] = $('upload').children;
+  $('upload').hidden = !f;
+  if (!f) return xhr = null;
+  toEnd();
+  const x = xhr = new XMLHttpRequest(), name = f.name || 'pasted';
+  const show = done => { bar.value = done; label.textContent = `Uploading ${name}` + (waiting.length ? `, ${waiting.length} more waiting` : ''); };
+  show(0);
+  x.open('POST', '/u');
+  x.setRequestHeader('X-Filename', encodeURIComponent(name));
+  x.setRequestHeader('X-Name', encodeURIComponent(me()));
+  x.upload.onprogress = e => show(e.loaded / e.total);
+  x.onabort = () => toast('Upload cancelled');
+  x.onload = () => x.status === 200 || toast(`${name} was not uploaded (error ${x.status})`);
+  x.onerror = () => toast(`${name} was not uploaded: server unreachable`);
+  x.onloadend = nextUpload;
+  x.send(f);
+}
+$('upload').lastChild.onclick = () => { waiting = []; xhr?.abort(); };
 
-text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch.matches) { e.preventDefault(); send(); } };
 $('form').onsubmit = e => { e.preventDefault(); send(); };
 $('attach').onclick = () => $('file').click();
 $('file').onchange = e => { upload([...e.target.files]); e.target.value = ''; };
-$('clear').onclick = () => confirm('Delete everything for everyone?') && fetch('/x', { method: 'POST' });
-onpaste = e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); upload(f); } };
-ondragover = e => e.preventDefault();
-ondrop = e => { e.preventDefault(); upload([...e.dataTransfer.files]); };
+$('clear').onclick = () => confirm('Delete all messages and files for everyone?') && act('/x');
+document.onpaste = e => { // Chromium has no window.onpaste
+  const { files, types } = e.clipboardData;
+  // Excel and Word add a picture of the copied text; paste the text then.
+  if (!files.length || types.includes('text/plain') && types.includes('text/html')) return;
+  e.preventDefault(); upload([...files]);
+};
+const drag = (e, on) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); document.body.classList.toggle('drop', on); } };
+ondragover = e => drag(e, true);
+ondragleave = e => e.relatedTarget || drag(e, false);
+ondrop = e => { drag(e, false); if (e.dataTransfer.files.length) upload([...e.dataTransfer.files]); };
 </script>
